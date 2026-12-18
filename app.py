@@ -1,5 +1,6 @@
 from flask import Flask, request, jsonify
 from flask_cors import CORS
+import asyncio
 import openai
 import os
 import traceback
@@ -62,6 +63,19 @@ def generate():
 @app.route("/api/generate", methods=["POST"])
 def generate_compat():
     return generate()
+
+
+OPINION_SECONDS = 60
+
+
+async def _create_opinion(prompt):
+    # A single deadline also bounds a slow trickle of response bytes.
+    async with openai.AsyncOpenAI(timeout=OPINION_SECONDS, max_retries=0) as upstream:
+        return await upstream.chat.completions.create(
+            model="gpt-6.1-terra",
+            messages=[{"role": "user", "content": prompt}],
+            reasoning_effort="medium",
+        )
 
 
 @app.route("/aireport/api/opinion", methods=["POST"])
@@ -127,11 +141,13 @@ def generate_aireport_opinion():
             final_prompt += f"點選選項：{picked if picked else '（未點選）'}\n"
             final_prompt += f"補充內容：{custom if custom else '（無）'}\n\n"
 
-        response = client.chat.completions.create(
-            model="gpt-6.1-terra",
-            messages=[{"role": "user", "content": final_prompt}],
-            reasoning_effort="medium",
-        )
+        try:
+            response = asyncio.run(asyncio.wait_for(
+                _create_opinion(final_prompt), timeout=OPINION_SECONDS
+            ))
+        except (asyncio.TimeoutError, openai.APITimeoutError):
+            return jsonify(error="法律意見書生成逾時，請稍後再試。",
+                           code="opinion_timeout", retryable=True), 504
 
         return jsonify({
             "choices": [{
